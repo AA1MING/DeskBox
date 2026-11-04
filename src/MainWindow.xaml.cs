@@ -63,7 +63,6 @@ public partial class MainWindow : Window, IComponentConnector, IStyleConnector
     private readonly Dictionary<string, ItemVm> _viewModels = new();
     private readonly Dictionary<string, Task<ImageSource?>> _iconTasks = new();
     private readonly Dictionary<string, string> _requestedIcons = new();
-    private Task _iconsReady = Task.CompletedTask;
     private Task _iconWarmTask = Task.CompletedTask;
     private bool _iconWarmStarted;
     private readonly SemaphoreSlim _iconLoader = new(1, 1);
@@ -366,6 +365,7 @@ public partial class MainWindow : Window, IComponentConnector, IStyleConnector
 
     public async void ShowPanel()
     {
+        if (_panelOpen) { if (IsVisible) Activate(); return; }
         int token = ++_visibilityToken;
         _panelOpen = true;
         StopHideWatch();
@@ -384,21 +384,19 @@ public partial class MainWindow : Window, IComponentConnector, IStyleConnector
                 RootSlide.Y = Motion.EnterOffset;
                 BackdropService.Cloak(this, true);
             }
-            Refresh();
+            Refresh(animateMoves: false);
             PositionPanel(false);
-            await Task.WhenAny(Task.WhenAll(_iconsReady, _iconWarmTask), Task.Delay(3000));
-            if (token != _visibilityToken || !_panelOpen || Dispatcher.HasShutdownStarted) return;
+            // Shell icons can be slow (network paths, unavailable disks). They update
+            // their existing view models asynchronously; never hold up panel input.
             if (hidden) Show();
-            await Dispatcher.InvokeAsync(() => UpdateLayout(), DispatcherPriority.ContextIdle);
+            // Let WPF render the prepared surface without blocking the UI on DWM.
+            await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded);
             if (token != _visibilityToken || !_panelOpen) return;
-            PositionPanel(false);
             InstallMouseHook();
-            Native.DwmFlush();
-            BackdropService.Cloak(this, false);
-            // 取消 cloak / 置顶显示都可能让 DWM 丢掉材质，在真正可见后按真实状态再确认一次。
-            BackdropService.RequestReapply(this);
-            BackdropService.Apply(this, ConfigService.Current.Backdrop, ThemeBrushes.IsDarkNow);
             Topmost = true;
+            BackdropService.Cloak(this, false);
+            // Verify the actual material, rebuilding it only if DWM discarded it.
+            BackdropService.Apply(this, ConfigService.Current.Backdrop, ThemeBrushes.IsDarkNow);
             Activate();
             int enterMs = (int)Motion.EnterDuration.TotalMilliseconds;
             RootScale.BeginAnimation(ScaleTransform.ScaleXProperty, Motion.Tween(RootScale.ScaleX, 1, milliseconds: enterMs));
@@ -421,7 +419,9 @@ public partial class MainWindow : Window, IComponentConnector, IStyleConnector
     public void HidePanel()
     {
         ++_navigationToken;
+        if (!_panelOpen) return;
         _panelOpen = false;
+        StopHideWatch();
         int token = ++_visibilityToken;
         if (!IsVisible) return;
         UninstallMouseHook();
@@ -632,28 +632,25 @@ public partial class MainWindow : Window, IComponentConnector, IStyleConnector
         }
     }
 
-    public void Refresh()
+    public void Refresh(bool animateMoves = true)
     {
         if (ItemsHost == null) return;
         AppConfig config = ConfigService.Current;
         bool searching = _searchQuery.Length > 0;
         var desired = searching ? NameService.Sort(NameService.Search(config.Items, _searchQuery), "Name") : NameService.Sort(CurrentList(), config.SortMode);
         var positions = new Dictionary<string, Point>();
-        if (IsVisible)
+        if (animateMoves && IsVisible)
             for (int i = 0; i < _items.Count; i++)
                 if (ItemsHost.ItemContainerGenerator.ContainerFromIndex(i) is FrameworkElement visual)
                     positions[_items[i].Model.Id] = visual.TranslatePoint(new Point(), ItemsHost);
         var ids = desired.Select(i => i.Id).ToHashSet();
         for (int i = _items.Count - 1; i >= 0; i--) if (!ids.Contains(_items[i].Model.Id)) _items.RemoveAt(i);
-        var loads = new List<Task>();
         for (int index = 0; index < desired.Count; index++)
         {
-            var (vm, ready) = PrepareItem(desired[index]);
+            var (vm, _) = PrepareItem(desired[index]);
             int previous = _items.IndexOf(vm);
             if (previous < 0) _items.Insert(index, vm); else if (previous != index) _items.Move(previous, index);
-            loads.Add(ready);
         }
-        _iconsReady = Task.WhenAll(loads);
         BackButton.Visibility = !searching && _currentGroupId != null ? Visibility.Visible : Visibility.Collapsed;
         TitleText.Text = searching ? "搜索结果" : CurrentGroup()?.Name ?? "收纳盒";
         SubtitleText.Text = _items.Count == 0 ? "" : $"{_items.Count} 项";

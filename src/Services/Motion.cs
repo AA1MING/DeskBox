@@ -169,7 +169,6 @@ public static class Motion
         {
             window.ContentRendered -= rendered;
             if (closed || closing || Surfaces.GetValue(content, e => new SurfaceState(e)).Exiting || !window.IsVisible) return;
-            Native.DwmFlush();
             BackdropService.Cloak(window, false);
             Enter(content);
             window.Activate();

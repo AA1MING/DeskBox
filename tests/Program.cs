@@ -156,7 +156,12 @@ internal static class Program
             Check(BackdropService.AppliedBackdrop == "Glass", "glass re-applies after switching away");
         }
         await OutsideClickChecks.Run(main, output, Check);
+        // Outside-click checks intentionally leave the panel hidden and enable
+        // real click-away behavior; restore the fixture for visual interaction tests.
+        main.CaptureMode = true;
+        main.ShowPanel(); await Task.Delay(300);
         await InteractionChecks.Run(main, root, output, Check);
+        await PanelResponsivenessChecks.Run(main, Check);
         main.HidePanel(); await Task.Delay(70); main.ShowPanel(); await Task.Delay(500);
         Check(main.IsVisible && rootBorder.Opacity > .99, "rapid hide/show cancels stale hide completion");
         main.HidePanel(); await Task.Delay(500);
@@ -170,9 +175,16 @@ internal static class Program
             ThemeBrushes.Apply(); main.ApplyTheme();
             await Task.Delay(350);
             int hr = Native.DwmGetWindowAttribute(new WindowInteropHelper(main).Handle, 38, out int actual, 4);
-            int expected = material == "Solid" ? 1 : 3;
             if (ThemeService.BuildNumber >= 22621 && BackdropService.TransparencyEnabled)
-                Check(hr == 0 && actual == expected, "native material switches to " + material);
+            {
+                int accent = PanelResponsivenessChecks.Accent(new WindowInteropHelper(main).Handle);
+                // Some Windows builds accept Accent writes but do not expose a readback.
+                // In that case require the successful native apply result and no system backdrop.
+                bool acrylic = actual == 3 || (actual == 1 && (accent == Native.ACCENT_ENABLE_ACRYLICBLURBEHIND ||
+                    (accent < 0 && BackdropService.AppliedBackdrop == "Acrylic")));
+                Check(hr == 0 && (material == "Solid" ? actual == 1 : material == "Glass" ? actual == 3 : acrylic),
+                    "native material switches to " + material);
+            }
             var source = (HwndSource)PresentationSource.FromVisual(main);
             Check(source.CompositionTarget.BackgroundColor.A == (material == "Solid" || !BackdropService.TransparencyEnabled ? 255 : 0), "WPF render target alpha for " + material);
             Check(ReferenceEquals(firstViewModel, host.Items[0]), "theme switch reuses existing item models");

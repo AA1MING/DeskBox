@@ -21,10 +21,11 @@ internal static class OutsideClickChecks
 
     internal static async System.Threading.Tasks.Task Run(MainWindow main, string output, Action<bool, string> check)
     {
-        main.CaptureMode = false;
+        main.CaptureMode = true;
         main.ShowPanel();
         await System.Threading.Tasks.Task.Delay(400);
         check(main.IsVisible, "panel is visible before outside-click checks");
+        main.CaptureMode = false;
 
         // The click-away decision is driven by a global mouse hook, installed while open.
         check(Field(main, "_mouseHook") != IntPtr.Zero, "global mouse hook is installed while the panel is open");

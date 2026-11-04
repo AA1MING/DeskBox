@@ -12,7 +12,14 @@ namespace DeskBox.Services;
 
 public static class BackdropService
 {
-    private sealed class State { public string Key = ""; public string Applied = "Solid"; public bool NeedsReapply; }
+    private sealed class State
+    {
+        public string Key = "";
+        public string Applied = "Solid";
+        public bool NeedsReapply;
+        public int SystemBackdrop = -1;
+        public int Accent = -1;
+    }
     private static readonly ConditionalWeakTable<Window, State> States = new();
     public static string AppliedBackdrop { get; private set; } = "Solid";
     public static bool TransparencyEnabled
@@ -37,12 +44,15 @@ public static class BackdropService
         string mode = transparent ? backdrop : "Solid";
         var state = States.GetOrCreateValue(window);
         string key = mode + ":" + dark;
-        // 每次应用都对齐标题栏配色（幂等、开销小），避免带系统标题栏的设置页与无边框面板不一致。
-        ApplyCaptionTheme(source.Handle, dark);
         // DWM 可能在 RDP、切换桌面/GPU、开关透明效果等情况下静默丢弃材质，
         // 而缓存键看起来仍然一致；如果直接返回就不会重新应用，表现为“云母失效”。
-        if (state.Key == key && !state.NeedsReapply && VerifyBackdrop(source.Handle, mode, dark)) return state.Applied;
+        if (state.Key == key && !state.NeedsReapply && VerifyBackdrop(source.Handle, state))
+        {
+            AppliedBackdrop = state.Applied;
+            return state.Applied;
+        }
         nint hwnd = source.Handle;
+        ApplyCaptionTheme(hwnd, dark);
         int darkValue = dark ? 1 : 0;
         Native.DwmSetWindowAttribute(hwnd, 20, ref darkValue, 4);
         int corners = 2;
@@ -102,8 +112,10 @@ public static class BackdropService
         state.Applied = applied;
         AppliedBackdrop = applied;
         int attrReadback = -1;
-        Native.DwmGetWindowAttribute(hwnd, 38, out attrReadback, 4);
+        if (Native.DwmGetWindowAttribute(hwnd, 38, out attrReadback, 4) != 0) attrReadback = -1;
         int accentReadback = ReadAccentState(hwnd);
+        state.SystemBackdrop = attrReadback;
+        state.Accent = accentReadback;
         AppPaths.Log($"背景材质：请求={backdrop} 实际={applied} 系统背景={attrReadback} 合成器={accentReadback} 透明={transparent} 深色={dark} HWND={hwnd}");
         return applied;
     }
@@ -125,14 +137,16 @@ public static class BackdropService
     /// 读取窗口实际的后台类型，确认缓存宣称的材质仍然生效。
     /// 读取失败（旧系统不支持）时保守返回 true，保持原有行为。
     /// </summary>
-    private static bool VerifyBackdrop(nint hwnd, string mode, bool dark)
+    private static bool VerifyBackdrop(nint hwnd, State state)
     {
         try
         {
-            if (ThemeService.BuildNumber < 22621) return true;
-            if (Native.DwmGetWindowAttribute(hwnd, 38, out int actual, 4) != 0) return true;
-            if (mode == "Solid") return actual == 1 || actual == 0;
-            return actual == 3; // 玻璃与亚克力在 Win11 都走 DWMSBT_TRANSIENTWINDOW(3)
+            if (state.SystemBackdrop >= 0 && Native.DwmGetWindowAttribute(hwnd, 38, out int actual, 4) == 0
+                && actual != state.SystemBackdrop) return false;
+            // Acrylic normally uses Accent, while Glass uses the system backdrop.
+            // Compare the backend that actually applied, including Windows 10 fallbacks.
+            int accent = state.Accent >= 0 ? ReadAccentState(hwnd) : -1;
+            return accent < 0 || accent == state.Accent;
         }
         catch
         {

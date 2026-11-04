@@ -67,13 +67,7 @@ public partial class App : Application
 			_instanceMutex = new Mutex(initiallyOwned: true, "Local\\DeskBox_SingleInstance", out var createdNew);
 			if (!createdNew)
 			{
-				try
-				{
-					EventWaitHandle.OpenExisting("Local\\DeskBox_ShowPanel").Set();
-				}
-				catch
-				{
-				}
+				NotifyExistingInstance(flag2);
 				Shutdown();
 				return;
 			}
@@ -211,7 +205,7 @@ public partial class App : Application
 		}
 		StartShowSignalThread();
 		new WindowInteropHelper(_panel).EnsureHandle();
-		// 应用一启动就在后台把全部图标提取好，第一次打开面板或进入任何文件夹都无需等待。
+		// 在后台预热图标；显示面板时直接复用已缓存的结果，慢图标异步补齐。
 		_ = _panel.WarmAllIconsAsync();
 		_hotkeys = new HotkeyService();
 		_hotkeys.Pressed += () =>
@@ -345,7 +339,7 @@ public partial class App : Application
 					_showSignal.WaitOne();
 					((DispatcherObject)this).Dispatcher.BeginInvoke((Delegate)(Action)(() =>
 					{
-						_panel?.TogglePanel();
+						_panel?.ShowPanel();
 					}), Array.Empty<object>());
 				}
 				catch
@@ -357,6 +351,20 @@ public partial class App : Application
 		thread.IsBackground = true;
 		thread.Name = "DeskBox.ShowSignal";
 		thread.Start();
+	}
+
+	internal static void NotifyExistingInstance(bool tray, string signalName = "Local\\DeskBox_ShowPanel")
+	{
+		// Windows may run both a legacy Startup shortcut and the Run entry.
+		// A background launch must never wake an already running panel.
+		if (tray) return;
+		try
+		{
+			using var signal = EventWaitHandle.OpenExisting(signalName);
+			signal.Set();
+		}
+		catch (WaitHandleCannotBeOpenedException) { }
+		catch (UnauthorizedAccessException) { }
 	}
 
 	private static void WriteStartupReport()
@@ -424,7 +432,6 @@ public partial class App : Application
 			else if (result.Repaired)
 			{
 				AppPaths.Log("开机自启已校正：" + result.Message);
-				_tray?.ShowBalloon("DeskBox 开机自启动", result.Message);
 			}
 		}
 		catch (Exception ex)

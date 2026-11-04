@@ -60,10 +60,15 @@ internal static class InteractionChecks
             Diagnostics.CaptureWindow(main, Path.Combine(output, "hover-before.png"));
             var point = tile.PointToScreen(new Point(tile.ActualWidth / 2, tile.ActualHeight / 2));
             SetCursorPos((int)point.X, (int)point.Y); await Task.Delay(350);
+            Diagnostics.CaptureWindow(main, Path.Combine(output, "hover-after.png"));
+            if (!tile.IsMouseOver || scale.ScaleX <= 1.1 || lift.Y >= -2)
+            {
+                GetCursorPos(out var currentPointer);
+                Console.WriteLine($"INFO hover: visible={main.IsVisible}, active={main.IsActive}, hovered={tile.IsMouseOver}, scale={scale.ScaleX}, lift={lift.Y}, target={point}, pointer={currentPointer.X},{currentPointer.Y}");
+            }
             check(tile.IsMouseOver && scale.ScaleX > 1.1 && scale.ScaleY > 1.1 && lift.Y < -2, "pointer hover smoothly enlarges and lifts the icon");
             check(tile.RenderSize == size && tile.TranslatePoint(new Point(), host) == position && text.RenderTransform.Value.IsIdentity, "hover keeps the grid and label in place");
             check(ReferenceEquals(image.Source, source), "hover animation reuses the existing icon bitmap");
-            Diagnostics.CaptureWindow(main, Path.Combine(output, "hover-after.png"));
             SetCursorPos((int)away.X, (int)away.Y); await Task.Delay(400);
             check(Math.Abs(scale.ScaleX - 1) < .001 && Math.Abs(scale.ScaleY - 1) < .001 && Math.Abs(lift.Y) < .001, "pointer exit returns the icon to its original size and position");
             main.Navigate(folder.Id); main.Navigate(null); await Task.Delay(400);

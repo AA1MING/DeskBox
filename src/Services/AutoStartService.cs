@@ -94,8 +94,7 @@ public static class AutoStartService
 		try
 		{
 			using RegistryKey registryKey = Registry.CurrentUser.OpenSubKey(RunKey, writable: false);
-			return registryKey?.GetValue(ValueName) is string text &&
-				text.IndexOf(AppPaths.ExePath, StringComparison.OrdinalIgnoreCase) >= 0;
+			return registryKey?.GetValue(ValueName) is string text && CommandMatchesCurrent(text);
 		}
 		catch
 		{
@@ -106,8 +105,12 @@ public static class AutoStartService
 	private static bool ShortcutMatchesCurrent()
 	{
 		var info = ShortcutService.Resolve(StartupShortcut);
-		return info != null && string.Equals(info.Target, AppPaths.ExePath, StringComparison.OrdinalIgnoreCase);
+		return info != null && string.Equals(info.Target, AppPaths.ExePath, StringComparison.OrdinalIgnoreCase)
+			&& string.Equals(info.Arguments.Trim(), "--tray", StringComparison.OrdinalIgnoreCase);
 	}
+
+	internal static bool CommandMatchesCurrent(string command) =>
+		string.Equals(command.Trim(), Command, StringComparison.OrdinalIgnoreCase);
 
 	private static void ClearApprovedFlag(string name)
 	{
@@ -177,13 +180,15 @@ public static class AutoStartService
 		{
 			return Disable();
 		}
-		// 两种机制都尝试，只要有一种成功即可；都成功时更耐系统策略差异。
+		// Run 项成功时移除旧的兜底快捷方式，避免每次登录启动两个进程。
 		bool registry = TrySetRegistry();
-		bool shortcut = TryCreateShortcut();
-		if (registry || shortcut)
+		if (registry)
 		{
+			try { TryDeleteShortcut(); }
+			catch (Exception ex) { AppPaths.Log("清理重复启动快捷方式失败：" + ex.Message); }
 			return true;
 		}
+		if (TryCreateShortcut()) return true;
 		IsRestricted = true;
 		AppPaths.Log("开机自启开启失败：" + LastError);
 		return false;
@@ -253,10 +258,11 @@ public static class AutoStartService
 
 		bool enabled = IsEnabled();
 		bool current = enabled && PointsAtCurrentExecutable();
-		if (current) return new AutoStartTune(false, false, string.Empty);
+		if (current && !(RunValueExists() && File.Exists(StartupShortcut)))
+			return new AutoStartTune(false, false, string.Empty);
 
 		string reason = enabled
-			? "检测到程序位置已变化，已自动修复开机自启动。"
+			? "已修复开机自启动命令，并合并重复启动项。"
 			: "已恢复开机自启动。";
 		return SetEnabled(true)
 			? new AutoStartTune(true, false, reason)
