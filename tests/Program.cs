@@ -165,7 +165,7 @@ internal static class Program
         main.HidePanel(); await Task.Delay(70); main.ShowPanel(); await Task.Delay(500);
         Check(main.IsVisible && rootBorder.Opacity > .99, "rapid hide/show cancels stale hide completion");
         main.HidePanel(); await Task.Delay(500);
-        Check(!main.IsVisible, "panel hides after fade completes");
+        Check(!main.IsVisible, "panel stays hidden after immediate dismissal");
         main.ShowPanel(); await Task.Delay(500);
 
         foreach (string material in new[] { "Glass", "Acrylic", "Solid", "Acrylic", "Glass", "Solid" })
@@ -216,26 +216,15 @@ internal static class Program
         Check(settingsContent.Opacity > .99 && settingsContent.ActualHeight > 100, "settings content is visible after entry animation");
         Check(settings.Icon != null && main.Icon != null, "window icons resolve from packaged WPF resources");
         var scrollBar = (ScrollBar)settingsContent.Template.FindName("PART_VerticalScrollBar", settingsContent);
-        var track = (Track)scrollBar.Template.FindName("PART_Track", scrollBar);
-        var thumb = track.Thumb ?? throw new Exception("settings scrollbar has no thumb");
-        Check(scrollBar.Background is SolidColorBrush { Color.A: 0 }, "settings scrollbar uses a draggable thumb and transparent track");
-        double oldOffset = settingsContent.VerticalOffset;
-        typeof(ButtonBase).GetMethod("OnClick", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
-            .Invoke(track.IncreaseRepeatButton, null);
-        await Task.Delay(400);
-        Check(settingsContent.VerticalOffset > oldOffset, "scrollbar page click advances settings content");
+        Check(!scrollBar.IsVisible && settingsContent.ComputedVerticalScrollBarVisibility == Visibility.Collapsed,
+            "settings has no visible scrollbar or reserved scrollbar column");
+        settingsContent.ScrollToEnd(); await Task.Delay(100);
+        Check(settingsContent.ScrollableHeight > 0 && Math.Abs(settingsContent.VerticalOffset - settingsContent.ScrollableHeight) < 1,
+            "settings can reach the bottom controls with the scrollbar removed");
         settingsContent.ScrollToTop(); await Task.Delay(100);
-        thumb.RaiseEvent(new DragStartedEventArgs(0, 0));
-        thumb.RaiseEvent(new DragDeltaEventArgs(0, 50));
-        thumb.RaiseEvent(new DragCompletedEventArgs(0, 50, false));
-        await Task.Delay(400);
-        Check(settingsContent.VerticalOffset > 0, "scrollbar thumb drag advances settings content");
-        settingsContent.ScrollToTop(); await Task.Delay(100);
-        var thumbFill = (Border)thumb.Template.FindName("ThumbFill", thumb);
-        Color darkThumb = ((SolidColorBrush)thumbFill.Background).Color;
         ConfigService.Current.ThemeMode = "Light"; ThemeBrushes.Apply(); settings.ApplyTheme();
         await Task.Delay(400);
-        Check(((SolidColorBrush)thumbFill.Background).Color != darkThumb, "scrollbar follows live theme changes");
+        Check(!scrollBar.IsVisible, "theme changes do not restore the settings scrollbar");
         Diagnostics.CaptureWindow(settings, Path.Combine(output, "settings-light.png"));
         ConfigService.Current.ThemeMode = "Dark"; ThemeBrushes.Apply(); settings.ApplyTheme();
         await Task.Delay(400);

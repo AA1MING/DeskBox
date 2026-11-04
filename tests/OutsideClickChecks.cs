@@ -1,7 +1,9 @@
 using System;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
+using System.Windows.Threading;
 using DeskBox;
 using DeskBox.Interop;
 
@@ -46,6 +48,12 @@ internal static class OutsideClickChecks
         SetField(main, "_menuOpen", true);
         check(!WouldClose(main, foreign), "open menu suppresses outside-click closing");
         SetField(main, "_menuOpen", false);
+        SetField(main, "_dragging", true);
+        check(!WouldClose(main, foreign), "an active outgoing drag is not dismissed as an outside click");
+        SetField(main, "_dragging", false);
+        SetField(main, "_dragActive", true);
+        check(!WouldClose(main, foreign), "an incoming drag is not dismissed as an outside click");
+        SetField(main, "_dragActive", false);
 
         // While Settings (an external dialog) is open, click-away must be frozen.
         typeof(MainWindow).GetMethod("SetExternalDialogOpen", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public)!
@@ -57,11 +65,42 @@ internal static class OutsideClickChecks
         typeof(MainWindow).GetMethod("SetExternalDialogOpen", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public)!
             .Invoke(main, new object[] { false });
 
-        // Simulate the hook dispatch path and expect the panel to animate shut.
+        // The next dispatcher turn must already see a hidden HWND, with no fade.
         typeof(MainWindow).GetMethod("BeginCloseFromOutsideClick", Flags)!.Invoke(main, null);
-        await System.Threading.Tasks.Task.Delay(600);
-        check(!main.IsVisible, "hook-driven outside click hides the panel");
+        await main.Dispatcher.InvokeAsync(() =>
+            check(!main.IsVisible, "outside click hides the panel in the next dispatcher turn without an animation"), DispatcherPriority.Normal);
 
         check(Field(main, "_mouseHook") == IntPtr.Zero, "global mouse hook is released after the panel hides");
+
+        // Feed native button-down messages without waiting for a matching button-up.
+        var outside = new Window { Width = 60, Height = 60, Left = 0, Top = 0, Topmost = true,
+            ShowActivated = false, ShowInTaskbar = false, WindowStyle = WindowStyle.None };
+        main.CaptureMode = true;
+        outside.Show();
+        nint data = Marshal.AllocHGlobal(Marshal.SizeOf<Native.MSLLHOOKSTRUCT>());
+        try
+        {
+            foreach (int message in new[] { Native.WM_LBUTTONDOWN, Native.WM_RBUTTONDOWN, Native.WM_MBUTTONDOWN, Native.WM_XBUTTONDOWN })
+            {
+                main.CaptureMode = true;
+                main.ShowPanel(); await System.Threading.Tasks.Task.Delay(300);
+                var point = outside.PointToScreen(new Point(20, 20));
+                Marshal.StructureToPtr(new Native.MSLLHOOKSTRUCT { pt = new Native.POINT { X = (int)point.X, Y = (int)point.Y } }, data, false);
+                main.CaptureMode = false;
+                typeof(MainWindow).GetMethod("MouseHookProc", Flags)!.Invoke(main, new object[] { 0, (nint)message, data });
+                await main.Dispatcher.InvokeAsync(() =>
+                    check(!main.IsVisible, "native button-down " + message + " closes before button release"), DispatcherPriority.Normal);
+            }
+            main.CaptureMode = true;
+            main.ShowPanel(); await System.Threading.Tasks.Task.Delay(300);
+            main.CaptureMode = false;
+            typeof(MainWindow).GetMethod("BeginCloseFromOutsideClick", Flags)!.Invoke(main, null);
+            main.HidePanel();
+            check(!main.IsVisible, "explicit hide returns with the window already hidden");
+            main.ShowPanel();
+            await main.Dispatcher.InvokeAsync(() => check(main.IsVisible, "a stale queued outside click cannot close a newly reopened panel"), DispatcherPriority.Normal);
+            main.CaptureMode = true;
+        }
+        finally { Marshal.FreeHGlobal(data); outside.Close(); }
     }
 }

@@ -50,12 +50,6 @@ public partial class MainWindow : Window, IComponentConnector, IStyleConnector
 
 	private bool _dragActive;
 
-	private DispatcherTimer? _hideWatch;
-
-	private DateTime _watchStart;
-
-	private DateTime? _releasedAt;
-
 	private int _visibilityToken;
     private bool _panelOpen;
     private string _searchQuery = "";
@@ -78,10 +72,6 @@ public partial class MainWindow : Window, IComponentConnector, IStyleConnector
 	private Native.LowLevelMouseProc? _mouseHookProc;
 
 	private nint _mouseHook;
-
-	private int _downX;
-
-	private int _downY;
 
 	public bool CaptureMode { get; set; }
 
@@ -124,17 +114,13 @@ public partial class MainWindow : Window, IComponentConnector, IStyleConnector
 
 	private void OnDeactivated(object? sender, EventArgs e)
 	{
-        if (_dragging) return;
+        if (_dragging || _dragActive) return;
 		if (!_dialogOpen && !_externalDialogOpen && !_menuOpen && !_pinned && !CaptureMode)
 		{
-			if (Native.IsLeftButtonDown())
-			{
-				ArmHideWatch();
-			}
-			else
-			{
-				HidePanel();
-			}
+            // The tray click toggles on button-up; don't hide and then reopen it.
+            var cursor = System.Windows.Forms.Cursor.Position;
+            if (Native.IsLeftButtonDown() && Native.IsPointOnTaskbar(cursor.X, cursor.Y)) return;
+            HidePanel();
 		}
 	}
 
@@ -175,19 +161,10 @@ public partial class MainWindow : Window, IComponentConnector, IStyleConnector
 			{
 				int message = wParam.ToInt32();
 				var data = System.Runtime.InteropServices.Marshal.PtrToStructure<Native.MSLLHOOKSTRUCT>(lParam);
-				if (message == Native.WM_LBUTTONDOWN)
+				if (message == Native.WM_LBUTTONDOWN || message == Native.WM_RBUTTONDOWN
+					|| message == Native.WM_MBUTTONDOWN || message == Native.WM_XBUTTONDOWN)
 				{
-					_downX = data.pt.X;
-					_downY = data.pt.Y;
-				}
-				else if (message == Native.WM_LBUTTONUP || message == Native.WM_RBUTTONUP
-					|| message == Native.WM_MBUTTONUP || message == Native.WM_XBUTTONUP)
-				{
-					int x = data.pt.X;
-					int y = data.pt.Y;
-					bool leftClean = message != Native.WM_LBUTTONUP
-						|| (Math.Abs(x - _downX) <= 4 && Math.Abs(y - _downY) <= 4);
-					if (leftClean && ShouldCloseForOutsideClick(x, y)) BeginCloseFromOutsideClick();
+					if (ShouldCloseForOutsideClick(data.pt.X, data.pt.Y)) BeginCloseFromOutsideClick();
 				}
 			}
 		}
@@ -201,7 +178,7 @@ public partial class MainWindow : Window, IComponentConnector, IStyleConnector
 	/// <summary>判断某个屏幕坐标是否属于面板本身（面板窗口或它的弹层、子窗口）。</summary>
 	private bool ShouldCloseForOutsideClick(int x, int y)
 	{
-		if (!IsVisible || !_panelOpen || _pinned || CaptureMode || _menuOpen || _dialogOpen || _externalDialogOpen) return false;
+		if (!IsVisible || !_panelOpen || _pinned || CaptureMode || _menuOpen || _dialogOpen || _externalDialogOpen || _dragging || _dragActive) return false;
 		nint hit = Native.WindowFromPoint(new Native.POINT { X = x, Y = y });
 		if (hit == IntPtr.Zero) return false;
 		nint root = Native.GetAncestor(hit, Native.GA_ROOT);
@@ -217,7 +194,7 @@ public partial class MainWindow : Window, IComponentConnector, IStyleConnector
 	/// </summary>
 	internal bool OutsideClickWouldClose(nint rootHwnd)
 	{
-		if (!IsVisible || !_panelOpen || _pinned || CaptureMode || _menuOpen || _dialogOpen || _externalDialogOpen) return false;
+		if (!IsVisible || !_panelOpen || _pinned || CaptureMode || _menuOpen || _dialogOpen || _externalDialogOpen || _dragging || _dragActive) return false;
 		if (rootHwnd == IntPtr.Zero) return false;
 		nint self = new WindowInteropHelper(this).Handle;
 		if (rootHwnd == self) return false;
@@ -230,62 +207,11 @@ public partial class MainWindow : Window, IComponentConnector, IStyleConnector
 
 	private void BeginCloseFromOutsideClick()
 	{
+        int token = _visibilityToken;
 		Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(() =>
 		{
-			if (_panelOpen && !_pinned && !_menuOpen && !_dialogOpen && !_externalDialogOpen && IsVisible) HidePanel();
+			if (token == _visibilityToken && _panelOpen && !_pinned && !CaptureMode && !_menuOpen && !_dialogOpen && !_externalDialogOpen && !_dragging && !_dragActive && IsVisible) HidePanel();
 		}));
-	}
-
-	private void ArmHideWatch()
-	{
-		_dragActive = false;
-		_releasedAt = null;
-		_watchStart = DateTime.UtcNow;
-		if (_hideWatch == null)
-		{
-			_hideWatch = new DispatcherTimer(TimeSpan.FromMilliseconds(150.0), (DispatcherPriority)4, (EventHandler)OnHideWatchTick, ((DispatcherObject)this).Dispatcher);
-		}
-		_hideWatch.Start();
-	}
-
-	private void StopHideWatch()
-	{
-		DispatcherTimer hideWatch = _hideWatch;
-		if (hideWatch != null)
-		{
-			hideWatch.Stop();
-		}
-		_dragActive = false;
-		_releasedAt = null;
-	}
-
-	private void OnHideWatchTick(object? sender, EventArgs e)
-	{
-		if (_dragActive)
-		{
-			return;
-		}
-		if (Native.IsLeftButtonDown())
-		{
-			_releasedAt = null;
-			return;
-		}
-		DateTime valueOrDefault = _releasedAt.GetValueOrDefault();
-		if (!_releasedAt.HasValue)
-		{
-			valueOrDefault = DateTime.UtcNow;
-			_releasedAt = valueOrDefault;
-		}
-		double totalMilliseconds = (DateTime.UtcNow - _releasedAt.Value).TotalMilliseconds;
-		double totalSeconds = (DateTime.UtcNow - _watchStart).TotalSeconds;
-		if (totalMilliseconds > 500.0 || totalSeconds > 20.0)
-		{
-			StopHideWatch();
-			if (!_pinned)
-			{
-				HidePanel();
-			}
-		}
 	}
 
 	private void Pin_Click(object sender, RoutedEventArgs e)
@@ -368,7 +294,7 @@ public partial class MainWindow : Window, IComponentConnector, IStyleConnector
         if (_panelOpen) { if (IsVisible) Activate(); return; }
         int token = ++_visibilityToken;
         _panelOpen = true;
-        StopHideWatch();
+        _dragActive = false;
         try
         {
             new WindowInteropHelper(this).EnsureHandle();
@@ -419,27 +345,17 @@ public partial class MainWindow : Window, IComponentConnector, IStyleConnector
     public void HidePanel()
     {
         ++_navigationToken;
-        if (!_panelOpen) return;
+        ++_visibilityToken;
         _panelOpen = false;
-        StopHideWatch();
-        int token = ++_visibilityToken;
-        if (!IsVisible) return;
+        _dragActive = false;
         UninstallMouseHook();
-        int exitMs = (int)Motion.ExitDuration.TotalMilliseconds;
-        RootBorder.BeginAnimation(UIElement.OpacityProperty, Motion.TweenOut(RootBorder.Opacity, Motion.ExitOpacity, () =>
-        {
-            if (token == _visibilityToken && !_panelOpen)
-            {
-                RootBorder.BeginAnimation(UIElement.OpacityProperty, null);
-                RootScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
-                RootScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
-                RootSlide.BeginAnimation(TranslateTransform.YProperty, null);
-                Hide();
-            }
-        }, exitMs));
-        RootScale.BeginAnimation(ScaleTransform.ScaleXProperty, Motion.TweenOut(RootScale.ScaleX, Motion.ExitScale, milliseconds: exitMs));
-        RootScale.BeginAnimation(ScaleTransform.ScaleYProperty, Motion.TweenOut(RootScale.ScaleY, Motion.ExitScale, milliseconds: exitMs));
-        RootSlide.BeginAnimation(TranslateTransform.YProperty, Motion.TweenOut(RootSlide.Y, Motion.ExitOffset, milliseconds: exitMs));
+        // Hide the HWND first, then discard entry clocks. No fade, timer or
+        // pending animation completion may keep the panel on screen.
+        if (IsVisible) Hide();
+        RootBorder.BeginAnimation(UIElement.OpacityProperty, null);
+        RootScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+        RootScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+        RootSlide.BeginAnimation(TranslateTransform.YProperty, null);
     }
 
     private void PositionPanel(bool ensureVisible = true)
@@ -804,7 +720,7 @@ public partial class MainWindow : Window, IComponentConnector, IStyleConnector
 	private void Area_Drop(object sender, System.Windows.DragEventArgs e)
 	{
 		ClearDropTargets();
-		StopHideWatch();
+		_dragActive = false;
 		e.Handled = true;
         if (_searchQuery.Length > 0 && !ItemDragService.IsExternalFileDrop(e.Data)) return;
 		if (ItemDragService.IsExternalFileDrop(e.Data))
@@ -854,7 +770,7 @@ public partial class MainWindow : Window, IComponentConnector, IStyleConnector
 		}
 		e.Handled = true;
 		ClearDropTargets();
-		StopHideWatch();
+		_dragActive = false;
 		Point position = e.GetPosition(border);
 		bool flag = tag.IsGroup && position.X > border.ActualWidth * 0.26 && position.X < border.ActualWidth * 0.74;
 		if (_searchQuery.Length > 0 && !flag) return;
@@ -992,7 +908,7 @@ public partial class MainWindow : Window, IComponentConnector, IStyleConnector
         if (_dragging) return;
         _dragging = true;
         _internalDropCompleted = false;
-        StopHideWatch();
+        _dragActive = false;
         var data = ItemDragService.CreateData(item.Model);
 		try
 		{
@@ -1008,7 +924,7 @@ public partial class MainWindow : Window, IComponentConnector, IStyleConnector
         {
             _dragging = false;
             ClearDropTargets();
-            StopHideWatch();
+            _dragActive = false;
             if (!IsActive && !_pinned && !CaptureMode && !_externalDialogOpen) HidePanel();
         }
 	}

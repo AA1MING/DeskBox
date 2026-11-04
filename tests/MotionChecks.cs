@@ -70,37 +70,14 @@ internal static class MotionChecks
             await Task.Delay(300);
             check(viewer.VerticalOffset >= 0 && viewer.VerticalOffset <= viewer.ScrollableHeight, "repeated wheel input remains within content bounds");
             var scrollBar = (System.Windows.Controls.Primitives.ScrollBar)viewer.Template.FindName("PART_VerticalScrollBar", viewer);
-            var viewportWidth = viewer.ViewportWidth;
-            var barSize = scrollBar.RenderSize;
-            // Explicitly set the idle precondition; the real cursor may already
-            // be over the scrollbar when this window opens on a shared desktop.
-            scrollBar.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, Environment.TickCount) { RoutedEvent = Mouse.MouseLeaveEvent });
-            await Task.Delay(950);
-            if (scrollBar.Opacity >= .01)
-            {
-                var states = typeof(ScrollBarActivity).GetField("States", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!.GetValue(null)!;
-                object?[] stateArgs = { scrollBar, null };
-                states.GetType().GetMethod("TryGetValue")!.Invoke(states, stateArgs);
-                var activity = stateArgs[1]!;
-                var hover = activity.GetType().GetField("_hover", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(activity);
-                var idle = (System.Windows.Threading.DispatcherTimer)activity.GetType().GetField("_idle", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(activity)!;
-                Console.WriteLine($"INFO idle scrollbar: opacity={scrollBar.Opacity}, hover={hover}, actualHover={scrollBar.IsMouseOver}, capture={scrollBar.IsMouseCaptureWithin}, idle={idle.IsEnabled}, loaded={scrollBar.IsLoaded}");
-            }
-            check(scrollBar.Opacity < .01, "scrollbar hides after a short idle interval");
+            check(viewer.VerticalScrollBarVisibility == ScrollBarVisibility.Hidden && !scrollBar.IsVisible,
+                "settings scrollbar remains hidden after wheel scrolling");
+            viewer.ScrollToEnd(); await Task.Delay(100);
+            check(viewer.ScrollableHeight > 0 && Math.Abs(viewer.VerticalOffset - viewer.ScrollableHeight) < 1,
+                "settings bottom remains reachable without a scrollbar");
             Wheel(viewer, 120); await Task.Delay(300);
-            check(scrollBar.Opacity > .99, "scrolling reveals the scrollbar again");
-            scrollBar.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, Environment.TickCount) { RoutedEvent = Mouse.MouseEnterEvent });
-            await Task.Delay(950);
-            check(scrollBar.Opacity > .99, "hover keeps the scrollbar available for dragging");
-            Mouse.Capture(scrollBar, CaptureMode.SubTree);
-            scrollBar.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, Environment.TickCount) { RoutedEvent = Mouse.MouseLeaveEvent });
-            await Task.Delay(950);
-            check(scrollBar.IsMouseCaptureWithin && scrollBar.Opacity > .99, "mouse capture keeps scrollbar visible outside its bounds");
-            Mouse.Capture(null);
-            scrollBar.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, Environment.TickCount) { RoutedEvent = Mouse.MouseLeaveEvent });
-            await Task.Delay(950);
-            check(scrollBar.Opacity < .01 && viewer.ViewportWidth == viewportWidth && scrollBar.RenderSize == barSize,
-                "scrollbar hides after release without shifting the content layout");
+            check(viewer.VerticalOffset < viewer.ScrollableHeight && !scrollBar.IsVisible,
+                "wheel scrolling back from the bottom does not reveal a scrollbar");
             settings.Close(); await Task.Delay(65);
             check(settings.IsVisible && surface.Opacity > .85 && viewer.Opacity == 1, "closing keeps readable content until native dismissal");
             await Task.Delay(250);

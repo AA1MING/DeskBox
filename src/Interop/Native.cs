@@ -505,9 +505,15 @@ internal static class Native
 
 	public const int WM_LBUTTONUP = 514;
 
+	public const int WM_RBUTTONDOWN = 516;
+
 	public const int WM_RBUTTONUP = 517;
 
+	public const int WM_MBUTTONDOWN = 519;
+
 	public const int WM_MBUTTONUP = 520;
+
+	public const int WM_XBUTTONDOWN = 523;
 
 	public const int WM_XBUTTONUP = 524;
 
