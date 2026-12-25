@@ -14,6 +14,7 @@ public sealed class HotkeyService : IDisposable
 	private HwndSource? _source;
 
 	private bool _registered;
+    internal bool IsRegistered => _registered;
 
 	public string CurrentSpec { get; private set; } = string.Empty;
 

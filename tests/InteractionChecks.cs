@@ -32,6 +32,17 @@ internal static class InteractionChecks
         ((System.Collections.Specialized.INotifyCollectionChanged)host.Items).CollectionChanged -= changed;
         check(ConfigService.Current.LastGroupId == coldFolder.Id && !placeholderDisplayed, "first folder visit prepares local icons before inserting visible items");
         main.Navigate(null); await Task.Delay(200);
+        var preview = host.Items.Cast<ItemVm>().Single(i => i.Model == coldFolder);
+        coldFolder.Children.Clear();
+        main.Refresh(false);
+        check(preview.Preview.Length == 0, "empty folders clear stale previews");
+        coldFolder.Children.AddRange(new[] { "E", "D", "C", "B", "A" }.Select(name => new DeskItem { Name = name, Target = coldItem.Target }));
+        var sortMode = ConfigService.Current.SortMode;
+        ConfigService.Current.SortMode = "Name";
+        main.Refresh(false);
+        check(string.Concat(preview.Preview.Select(i => i.Name)) == "ABCD" && coldFolder.Children[0].Name == "E",
+            "preview shows four sorted children without changing stored order");
+        ConfigService.Current.SortMode = sortMode;
         ConfigService.Current.Items.Remove(coldFolder); main.Refresh();
         main.Navigate(folder.Id); await Task.Delay(400);
         var first = (ItemVm)host.Items[0];
@@ -44,9 +55,11 @@ internal static class InteractionChecks
         check(area.Opacity == 1 && Descendants(host).OfType<Border>().Where(b => b.Tag is ItemVm).All(b => b.Opacity == 1), "cached folder and tiles never restart from transparent");
         main.Navigate(null); await Task.Delay(400);
         var tile = Descendants(host).OfType<Border>().First(b => b.Tag is ItemVm vm && vm.Model.Id == folder.Id);
-        var image = Descendants(tile).OfType<Image>().Single();
-        var text = Descendants(tile).OfType<TextBlock>().Single();
-        var transforms = (TransformGroup)image.RenderTransform;
+        var artwork = Descendants(tile).OfType<Grid>().Single(g => g.Name == "Artwork");
+        var image = Descendants(artwork).OfType<Image>().Single(i => i.IsVisible);
+        check(ReferenceEquals(image.Source, first.Icon), "group preview uses the first child's cached icon");
+        var text = Descendants(tile).OfType<TextBlock>().Single(t => t.Name == "ItemLabel");
+        var transforms = (TransformGroup)artwork.RenderTransform;
         var scale = transforms.Children.OfType<ScaleTransform>().Single();
         var lift = transforms.Children.OfType<TranslateTransform>().Single();
         Size size = tile.RenderSize;

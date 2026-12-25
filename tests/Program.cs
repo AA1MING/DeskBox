@@ -35,6 +35,20 @@ internal static class Program
         File.WriteAllText(Path.Combine(data, "config.json"), "{}");
         Environment.SetEnvironmentVariable("DESKBOX_HOME", data);
         AppPaths.Init();
+        ConfigService.Save();
+        Check(File.ReadAllText(AppPaths.ConfigFile) == "{}", "uninitialized secondary instance cannot save defaults");
+        File.WriteAllText(AppPaths.ConfigFile, "{broken");
+        ConfigService.Load();
+        ConfigService.Save();
+        Check(!ConfigService.CanSave && !ConfigService.HasAutoStartPreference && File.ReadAllText(AppPaths.ConfigFile) == "{broken",
+            "invalid configuration cannot overwrite preferences or startup intent");
+        File.WriteAllText(AppPaths.ConfigFile, "{\"AutoStart\":true}");
+        using (File.Open(AppPaths.ConfigFile, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            ConfigService.Load();
+        ConfigService.Save();
+        Check(!ConfigService.CanSave && File.ReadAllText(AppPaths.ConfigFile) == "{\"AutoStart\":true}", "locked configuration is preserved");
+        ConfigService.Load();
+        Check(ConfigService.CanSave && ConfigService.HasAutoStartPreference && ConfigService.Current.AutoStart, "saved startup intent survives a failed load");
         File.Delete(AppPaths.ConfigFile);
         ConfigService.Load();
         Check(!ConfigService.Current.HasStarted, "new data directory is recognized as first use");

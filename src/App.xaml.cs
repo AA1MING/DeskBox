@@ -37,6 +37,7 @@ public partial class App : Application
 	private bool _suppressAutoStartNotice;
 	private bool _captureMode;
     private bool _exiting;
+    private bool _startupComplete;
     public UpdateService Updates { get; } = new();
 
 	protected override void OnStartup(StartupEventArgs e)
@@ -52,6 +53,8 @@ public partial class App : Application
 		{
 			AppPaths.Log("界面线程未处理异常：" + args.Exception);
 			args.Handled = true;
+            // Do not leave a half-initialized instance holding the mutex without a tray.
+            if (!_startupComplete && !_captureMode) Shutdown(1);
 		};
 		AppDomain.CurrentDomain.UnhandledException += (object _, UnhandledExceptionEventArgs args) =>
 		{
@@ -73,10 +76,19 @@ public partial class App : Application
 			}
 		}
 		AppPaths.Init();
-		ConfigService.Load();
+        WriteStartupReport(flag2);
+        ConfigService.Load();
+        if (!_captureMode && !ConfigService.CanSave)
+        {
+            MessageBox.Show("无法读取配置，已保留原文件。请检查文件是否被占用或损坏后重新启动。\n" + AppPaths.ConfigFile,
+                "DeskBox", MessageBoxButton.OK, MessageBoxImage.Warning);
+            Shutdown(1);
+            return;
+        }
+        if (!_captureMode && !ConfigService.HasAutoStartPreference)
+            ConfigService.Current.AutoStart = AutoStartService.PointsAtCurrentExecutable();
         bool firstUse = !ConfigService.Current.HasStarted;
 		ThemeService.Refresh();
-		WriteStartupReport();
 		ThemeService.Changed += OnThemeServiceChanged;
 		ThemeBrushes.Apply();
 		int num2 = Array.IndexOf(array, "--autostart");
@@ -93,6 +105,11 @@ public partial class App : Application
 			{
 				bool flag3 = text == "on";
 				bool flag4 = AutoStartService.SetEnabled(flag3);
+                if (flag4 && ConfigService.CanSave && !AppPaths.Degraded)
+                {
+                    ConfigService.Current.AutoStart = flag3;
+                    ConfigService.Save();
+                }
 				stringBuilder.AppendLine("执行" + (flag3 ? "开启" : "关闭") + " = " + (flag4 ? "成功" : "失败"));
 				if (!string.IsNullOrEmpty(AutoStartService.LastError))
 				{
@@ -205,8 +222,6 @@ public partial class App : Application
 		}
 		StartShowSignalThread();
 		new WindowInteropHelper(_panel).EnsureHandle();
-		// 在后台预热图标；显示面板时直接复用已缓存的结果，慢图标异步补齐。
-		_ = _panel.WarmAllIconsAsync();
 		_hotkeys = new HotkeyService();
 		_hotkeys.Pressed += () =>
 		{
@@ -221,10 +236,10 @@ public partial class App : Application
 			}), Array.Empty<object>());
 		};
 		_hotkeys.Attach();
-		if (!string.IsNullOrWhiteSpace(ConfigService.Current.Hotkey))
-		{
-			_hotkeys.Register(ConfigService.Current.Hotkey);
-		}
+		string hotkey = ConfigService.Current.Hotkey;
+        bool registered = _hotkeys.Register(hotkey);
+        if (!registered && flag2) _ = RetryLoginHotkeyAsync(hotkey);
+        AppPaths.Log($"热键初始化：{(string.IsNullOrWhiteSpace(hotkey) ? "未设置" : registered ? "成功" : "失败")}；开始初始化托盘");
 		_tray = new TrayService();
 		_tray.ToggleRequested += () =>
 		{
@@ -245,6 +260,10 @@ public partial class App : Application
             ConfigService.Current.RestrictedNoticeShown = true;
             _tray.ShowBalloon("正在使用临时数据目录", "请通过文件资源管理器重新启动 DeskBox。");
         }
+        _startupComplete = true;
+        AppPaths.Log($"DeskBox 启动完成：托盘已初始化，PID={Environment.ProcessId}");
+        // Login should not wait for Shell icon extraction or slow network shortcuts.
+        _ = _panel.WarmAllIconsAsync();
         if (!flag2 && firstUse) _panel.ShowPanel();
         ConfigService.Current.HasStarted = true;
         ConfigService.Save();
@@ -264,6 +283,21 @@ public partial class App : Application
         }
         if (ConfigService.Current.CheckUpdatesOnStartup && readyIndex < 0 && errorIndex < 0) _ = CheckStartupUpdateAsync();
 	}
+
+    private async Task RetryLoginHotkeyAsync(string spec)
+    {
+        foreach (int delay in new[] { 2000, 5000, 10000 })
+        {
+            await Task.Delay(delay);
+            if (_exiting || _hotkeys == null || _hotkeys.CurrentSpec != spec || _hotkeys.IsRegistered) return;
+            if (_hotkeys.Register(spec))
+            {
+                AppPaths.Log("登录后重试注册热键成功");
+                return;
+            }
+        }
+        _tray?.ShowBalloon("热键注册失败", "DeskBox 已启动，请从托盘打开设置并更换热键。");
+    }
 
     private async void RunUpdateHelper(string manifest)
     {
@@ -367,14 +401,14 @@ public partial class App : Application
 		catch (UnauthorizedAccessException) { }
 	}
 
-	private static void WriteStartupReport()
+	private static void WriteStartupReport(bool tray)
 	{
 		try
 		{
 			string[] array = (from string k in Environment.GetEnvironmentVariables().Keys
 				where k.StartsWith("DSH", StringComparison.OrdinalIgnoreCase)
 				select k).ToArray();
-			string text = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] exe={AppPaths.ExePath}｜数据目录={AppPaths.BaseDir}｜可写={AppPaths.DataDirUsable}｜受限={AppPaths.Degraded}｜父进程={Native.GetParentProcessName()}｜沙箱相关环境变量={((array.Length == 0) ? "无" : string.Join(",", array))}";
+			string text = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] exe={AppPaths.ExePath}｜托盘启动={tray}｜PID={Environment.ProcessId}｜数据目录={AppPaths.BaseDir}｜可写={AppPaths.DataDirUsable}｜受限={AppPaths.Degraded}｜父进程={Native.GetParentProcessName()}｜沙箱相关环境变量={((array.Length == 0) ? "无" : string.Join(",", array))}";
 			AppPaths.Log(text);
 			try
 			{
@@ -420,7 +454,13 @@ public partial class App : Application
 
 	private void TuneAutoStart()
 	{
-		if (_suppressAutoStartNotice) return;
+		if (_suppressAutoStartNotice || AppPaths.Degraded || !AppPaths.DataDirUsable ||
+            !ConfigService.HasAutoStartPreference || !ConfigService.Current.AutoStart) return;
+        if (AutoStartService.IsDisabledInWindows())
+        {
+            AppPaths.Log("Windows 已禁用 DeskBox 启动项，保留系统设置。");
+            return;
+        }
 		try
 		{
 			var result = AutoStartService.Tune(ConfigService.Current.AutoStart);
@@ -618,7 +658,7 @@ public partial class App : Application
         if (_exiting) return;
         _exiting = true;
         if (_panel != null) await _panel.FinishFileOperationsAsync();
-		if (!_captureMode)
+		if (!_captureMode && _startupComplete)
 		{
 			ConfigService.Save();
 		}
@@ -630,7 +670,7 @@ public partial class App : Application
 	protected override void OnExit(ExitEventArgs e)
 	{
         Updates.Dispose();
-		if (!_captureMode)
+		if (!_captureMode && _startupComplete)
 		{
 			ConfigService.Save();
 		}

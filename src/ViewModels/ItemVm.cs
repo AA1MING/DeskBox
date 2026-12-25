@@ -1,3 +1,5 @@
+using System;
+using System.Linq;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Windows;
@@ -23,7 +25,18 @@ public sealed class ItemVm : INotifyPropertyChanged
 
 	public double IconSize { get; private set; }
 
-	public double CellWidth { get; private set; }
+	public double ArtworkSize => IconSize + 24;
+
+    public ItemVm[] Preview { get; private set; } = Array.Empty<ItemVm>();
+
+    public void SetPreview(ItemVm[] children)
+    {
+        if (Preview.SequenceEqual(children)) return;
+        Preview = children;
+        OnPropertyChanged(nameof(Preview));
+    }
+
+    public double CellWidth { get; private set; }
 
 	public double CellHeight { get; private set; }
 
@@ -38,8 +51,8 @@ public sealed class ItemVm : INotifyPropertyChanged
 
 	public void UpdateLayout(int size, bool labels)
 	{
-        if (IconSize != size) { IconSize = size; OnPropertyChanged(nameof(IconSize)); }
-        double width = size + 46, height = size + (labels ? 46 : 22);
+        if (IconSize != size) { IconSize = size; OnPropertyChanged(nameof(IconSize)); OnPropertyChanged(nameof(ArtworkSize)); }
+        double width = ArtworkSize + 40, height = ArtworkSize + (labels ? 52 : 24);
         if (CellWidth != width) { CellWidth = width; OnPropertyChanged(nameof(CellWidth)); }
         if (CellHeight != height) { CellHeight = height; OnPropertyChanged(nameof(CellHeight)); }
         var visibility = labels ? Visibility.Visible : Visibility.Collapsed;

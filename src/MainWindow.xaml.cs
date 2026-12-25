@@ -441,11 +441,13 @@ public partial class MainWindow : Window, IComponentConnector, IStyleConnector
     private void Header_SizeChanged(object sender, SizeChangedEventArgs e)
     {
         if (!e.WidthChanged) return;
-        bool narrow = e.NewSize.Width < 640;
-        Grid.SetRow(HeaderActions, narrow ? 1 : 0);
-        Grid.SetColumn(HeaderActions, narrow ? 0 : 3);
-        Grid.SetColumnSpan(HeaderActions, narrow ? 4 : 1);
-        HeaderActions.Margin = narrow ? new Thickness(0, 10, 0, 0) : new Thickness(0);
+        bool narrow = e.NewSize.Width < 700;
+        Grid.SetRow(HeaderSearch, narrow ? 1 : 0);
+        Grid.SetColumn(HeaderSearch, narrow ? 0 : 1);
+        Grid.SetColumnSpan(HeaderSearch, narrow ? 3 : 1);
+        HeaderSearch.Margin = narrow ? new Thickness(0, 14, 0, 0) : new Thickness(16, 0, 16, 0);
+        Grid.SetColumnSpan(HeaderTitle, narrow ? 2 : 1);
+        HeaderGrid.Margin = new Thickness(ActualWidth < 440 ? 10 : 24, 22, ActualWidth < 440 ? 10 : 24, 18);
     }
 
     private void Search_TextChanged(object sender, TextChangedEventArgs e)
@@ -564,11 +566,18 @@ public partial class MainWindow : Window, IComponentConnector, IStyleConnector
         for (int index = 0; index < desired.Count; index++)
         {
             var (vm, _) = PrepareItem(desired[index]);
+            // Only visible groups need previews. Reuse cached child VMs so asynchronous icons update in place.
+            if (vm.IsGroup)
+            {
+                var children = vm.Model.Children;
+                var ordered = config.SortMode == "Manual" ? children : NameService.Sort(children, config.SortMode);
+                vm.SetPreview(ordered.Take(4).Select(child => PrepareItem(child).Vm).ToArray());
+            }
             int previous = _items.IndexOf(vm);
             if (previous < 0) _items.Insert(index, vm); else if (previous != index) _items.Move(previous, index);
         }
         BackButton.Visibility = !searching && _currentGroupId != null ? Visibility.Visible : Visibility.Collapsed;
-        TitleText.Text = searching ? "搜索结果" : CurrentGroup()?.Name ?? "收纳盒";
+        TitleText.Text = searching ? "搜索结果" : CurrentGroup()?.Name ?? "应用资源库";
         SubtitleText.Text = _items.Count == 0 ? "" : $"{_items.Count} 项";
         EmptyHint.Visibility = _items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         EmptyText.Text = searching ? "没有找到匹配的项目" : "拖入文件或快捷方式";

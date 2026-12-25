@@ -21,26 +21,45 @@ public static class ConfigService
 
 	public static AppConfig Current { get; private set; } = new AppConfig();
 
-	public static void Load()
+	// Only a successfully loaded configuration (or confirmed first use) can be saved.
+    internal static bool CanSave { get; private set; }
+    internal static bool HasAutoStartPreference { get; private set; }
+
+    private static string ReadConfig()
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            try { return File.ReadAllText(AppPaths.ConfigFile); }
+            catch (IOException ex) when (ex is not FileNotFoundException && attempt < 3)
+            {
+                System.Threading.Thread.Sleep(100 << attempt);
+            }
+        }
+    }
+
+    public static void Load()
 	{
-		try
-		{
-			if (File.Exists(AppPaths.ConfigFile))
-			{
-				string json = File.ReadAllText(AppPaths.ConfigFile);
-                Current = JsonSerializer.Deserialize<AppConfig>(json, Options) ?? new AppConfig();
-                // Existing installations predate the startup flag; do not show an upgrade as a first run.
-                using var document = JsonDocument.Parse(json);
-                if (!document.RootElement.TryGetProperty(nameof(AppConfig.HasStarted), out _)) Current.HasStarted = true;
-			}
-            else Current = new AppConfig();
-		}
-		catch (Exception ex)
-		{
-			AppPaths.Log("配置读取失败，已使用默认配置：" + ex.Message);
-			TryBackupBrokenConfig();
-			Current = new AppConfig();
-		}
+        CanSave = HasAutoStartPreference = false;
+        try
+        {
+            string json = ReadConfig();
+            Current = JsonSerializer.Deserialize<AppConfig>(json, Options) ?? throw new JsonException("空配置");
+            using var document = JsonDocument.Parse(json);
+            if (!document.RootElement.TryGetProperty(nameof(AppConfig.HasStarted), out _)) Current.HasStarted = true;
+            HasAutoStartPreference = document.RootElement.TryGetProperty(nameof(AppConfig.AutoStart), out _);
+            CanSave = true;
+        }
+        catch (FileNotFoundException)
+        {
+            Current = new AppConfig();
+            CanSave = true;
+        }
+        catch (Exception ex)
+        {
+            AppPaths.Log("配置读取失败，本次禁止覆盖原配置：" + ex.Message);
+            if (ex is JsonException) TryBackupBrokenConfig();
+            Current = new AppConfig();
+        }
 		AppConfig current = Current;
         if (string.Equals(current.SortMode, "Type", StringComparison.OrdinalIgnoreCase)) current.SortMode = "Manual";
 		if (string.Equals(current.Backdrop, "Mica", StringComparison.OrdinalIgnoreCase)) current.Backdrop = "Glass"; // 旧“云母”改名为“玻璃”
@@ -65,7 +84,8 @@ public static class ConfigService
 	}
 
 	public static void Save()
-	{
+    {
+        if (!CanSave || string.IsNullOrEmpty(AppPaths.BaseDir)) return;
 		try
 		{
 			string text = AppPaths.ConfigFile + ".tmp";

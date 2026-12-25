@@ -14,7 +14,8 @@ public static class AutoStartService
 {
 	private const string RunKey = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 
-	private const string ApprovedKey = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
+	private const string ApprovalRoot = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\";
+    private const string ApprovedKey = ApprovalRoot + "Run";
 
 	private const string ValueName = "DeskBox";
 
@@ -58,13 +59,15 @@ public static class AutoStartService
 		return IsEnabled();
 	}
 
-	public static bool IsDisabledInWindows() => IsDisabledInWindows(ValueName) || IsDisabledInWindows(ShortcutName);
+	public static bool IsDisabledInWindows() => (RunValueExists() && IsDisabledInWindows(ValueName)) ||
+        (File.Exists(StartupShortcut) && IsDisabledInWindows(ShortcutName));
 
 	private static bool IsDisabledInWindows(string name)
 	{
 		try
 		{
-			using RegistryKey registryKey = Registry.CurrentUser.OpenSubKey(ApprovedKey, writable: false);
+			string key = name == ShortcutName ? ApprovalRoot + "StartupFolder" : ApprovedKey;
+            using var registryKey = Registry.CurrentUser.OpenSubKey(key, writable: false);
 			if (registryKey?.GetValue(name) is byte[] array && array.Length != 0)
 			{
 				return (array[0] & 1) != 0;
