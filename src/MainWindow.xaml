@@ -31,6 +31,28 @@
         </Setter.Value>
       </Setter>
     </Style>
+    <DataTemplate x:Key="FolderArtwork">
+      <Viewbox>
+        <Border Width="80" Height="80" Padding="6" CornerRadius="21" BorderThickness="1" Background="{DynamicResource HoverFill}" BorderBrush="{DynamicResource ControlStroke}">
+          <Grid>
+            <TextBlock Name="EmptyFolder" Text="&#xE8B7;" FontFamily="Segoe MDL2 Assets" FontSize="32" Foreground="{DynamicResource TextSecondary}" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
+            <ItemsControl ItemsSource="{Binding Preview}">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate><UniformGrid Rows="2" Columns="2"/></ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate><Image Source="{Binding Icon}" Margin="2"/></DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </Grid>
+        </Border>
+      </Viewbox>
+      <DataTemplate.Triggers>
+        <DataTrigger Binding="{Binding Preview.Length}" Value="0">
+          <Setter TargetName="EmptyFolder" Property="Visibility" Value="Visible"/>
+        </DataTrigger>
+      </DataTemplate.Triggers>
+    </DataTemplate>
   </Window.Resources>
   <Border Name="RootBorder" Opacity="0" CornerRadius="10" BorderThickness="1" Background="{DynamicResource PanelFill}" BorderBrush="{DynamicResource PanelStroke}" RenderTransformOrigin="0.5,0.5" Focusable="True" FocusVisualStyle="{x:Null}" KeyboardNavigation.IsTabStop="False">
     <UIElement.RenderTransform>
@@ -139,6 +161,7 @@
               </Style.Triggers>
             </Style>
           </ScrollViewer.Style>
+          <Grid>
           <ItemsControl Name="ItemsHost" Background="#00FFFFFF">
             <ItemsControl.ItemsPanel>
               <ItemsPanelTemplate>
@@ -168,21 +191,7 @@
                           <Border Width="74" Height="74" Margin="3" CornerRadius="18" BorderThickness="1" BorderBrush="{DynamicResource ControlStroke}" Background="{DynamicResource ControlFill}"/>
                         </Viewbox>
                         <Image Name="ItemIcon" Source="{Binding Icon}" Width="{Binding IconSize}" Height="{Binding IconSize}"/>
-                        <Viewbox Name="Folder" Visibility="Collapsed">
-                          <Border Width="80" Height="80" Padding="6" CornerRadius="21" BorderThickness="1" Background="{DynamicResource HoverFill}" BorderBrush="{DynamicResource ControlStroke}">
-                            <Grid>
-                              <TextBlock Name="EmptyFolder" Text="&#xE8B7;" FontFamily="Segoe MDL2 Assets" FontSize="32" Foreground="{DynamicResource TextSecondary}" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
-                              <ItemsControl ItemsSource="{Binding Preview}">
-                                <ItemsControl.ItemsPanel>
-                                  <ItemsPanelTemplate><UniformGrid Rows="2" Columns="2"/></ItemsPanelTemplate>
-                                </ItemsControl.ItemsPanel>
-                                <ItemsControl.ItemTemplate>
-                                  <DataTemplate><Image Source="{Binding Icon}" Margin="2"/></DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                              </ItemsControl>
-                            </Grid>
-                          </Border>
-                        </Viewbox>
+                        <ContentPresenter Name="Folder" Visibility="Collapsed" ContentTemplate="{StaticResource FolderArtwork}"/>
                       </Grid>
                       <TextBlock Name="ItemLabel" TextAlignment="Center" TextTrimming="CharacterEllipsis" FontSize="13" Margin="6,9,6,0" Foreground="{DynamicResource TextFill}" Text="{Binding Name}" Visibility="{Binding LabelVisibility}"/>
                     </StackPanel>
@@ -192,10 +201,8 @@
                   <DataTrigger Binding="{Binding IsGroup}" Value="True">
                     <Setter TargetName="AppPlate" Property="Visibility" Value="Collapsed"/>
                     <Setter TargetName="ItemIcon" Property="Visibility" Value="Collapsed"/>
+                    <Setter TargetName="Folder" Property="Content" Value="{Binding}"/>
                     <Setter TargetName="Folder" Property="Visibility" Value="Visible"/>
-                  </DataTrigger>
-                  <DataTrigger Binding="{Binding Preview.Length}" Value="0">
-                    <Setter TargetName="EmptyFolder" Property="Visibility" Value="Visible"/>
                   </DataTrigger>
                   <Trigger SourceName="ItemTile" Property="IsMouseOver" Value="True">
                     <Trigger.EnterActions>
@@ -267,6 +274,10 @@
               </DataTemplate>
             </ItemsControl.ItemTemplate>
           </ItemsControl>
+          <ItemsControl Name="FolderHost" Visibility="Collapsed" Background="Transparent"
+                        ItemsPanel="{Binding ItemsPanel, ElementName=ItemsHost}"
+                        ItemTemplate="{Binding ItemTemplate, ElementName=ItemsHost}"/>
+          </Grid>
         </ScrollViewer>
         <StackPanel Name="EmptyHint" VerticalAlignment="Center" HorizontalAlignment="Center" Visibility="Collapsed" IsHitTestVisible="False">
           <TextBlock Text="" FontFamily="Segoe MDL2 Assets" FontSize="44" HorizontalAlignment="Center" Foreground="{DynamicResource TextSecondary}" />

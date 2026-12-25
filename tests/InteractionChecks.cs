@@ -21,17 +21,14 @@ internal static class InteractionChecks
         var coldItem = new DeskItem { Name = "首次打开", Target = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32", "notepad.exe") };
         var coldFolder = new DeskItem { Name = "未访问文件夹", Kind = ItemKind.Group, Children = new() { coldItem } };
         ConfigService.Current.Items.Add(coldFolder);
-        bool placeholderDisplayed = false;
-        System.Collections.Specialized.NotifyCollectionChangedEventHandler changed = (_, _) =>
-        {
-            placeholderDisplayed |= host.Items.Cast<ItemVm>().Any(vm => vm.Model == coldItem && ReferenceEquals(vm.Icon, IconService.Placeholder));
-        };
-        ((System.Collections.Specialized.INotifyCollectionChanged)host.Items).CollectionChanged += changed;
+        var folderHost = (ItemsControl)main.FindName("FolderHost");
+        var homeTile = host.ItemContainerGenerator.ContainerFromIndex(0);
         main.Navigate(coldFolder.Id);
-        for (int i = 0; ConfigService.Current.LastGroupId != coldFolder.Id && i < 60; i++) await Task.Delay(50);
-        ((System.Collections.Specialized.INotifyCollectionChanged)host.Items).CollectionChanged -= changed;
-        check(ConfigService.Current.LastGroupId == coldFolder.Id && !placeholderDisplayed, "first folder visit prepares local icons before inserting visible items");
+        check(folderHost.Items.Count == 1 && ((ItemVm)folderHost.Items[0]).Model == coldItem, "cold folder is interactive before icon loading completes");
+        for (int i = 0; ReferenceEquals(((ItemVm)folderHost.Items[0]).Icon, IconService.Placeholder) && i < 60; i++) await Task.Delay(50);
+        check(!ReferenceEquals(((ItemVm)folderHost.Items[0]).Icon, IconService.Placeholder), "cold folder receives its local icon in place");
         main.Navigate(null); await Task.Delay(200);
+        check(homeTile != null && ReferenceEquals(homeTile, host.ItemContainerGenerator.ContainerFromIndex(0)), "return reuses home tile visuals");
         var preview = host.Items.Cast<ItemVm>().Single(i => i.Model == coldFolder);
         coldFolder.Children.Clear();
         main.Refresh(false);
@@ -45,14 +42,15 @@ internal static class InteractionChecks
         ConfigService.Current.SortMode = sortMode;
         ConfigService.Current.Items.Remove(coldFolder); main.Refresh();
         main.Navigate(folder.Id); await Task.Delay(400);
-        var first = (ItemVm)host.Items[0];
+        var first = (ItemVm)folderHost.Items[0];
+        var folderTile = folderHost.ItemContainerGenerator.ContainerFromIndex(0);
         var icon = first.Icon;
         check(icon != null && !ReferenceEquals(icon, IconService.Placeholder), "folder enters with prepared icons");
         main.Navigate(null); await Task.Delay(200);
         main.Navigate(folder.Id);
-        check(ReferenceEquals(host.Items[0], first) && ReferenceEquals(first.Icon, icon), "reopening a folder immediately reuses its view model and image");
+        check(folderTile != null && ReferenceEquals(folderTile, folderHost.ItemContainerGenerator.ContainerFromIndex(0)) && ReferenceEquals(folderHost.Items[0], first) && ReferenceEquals(first.Icon, icon), "reopening a folder immediately reuses its view model and image");
         main.UpdateLayout();
-        check(area.Opacity == 1 && Descendants(host).OfType<Border>().Where(b => b.Tag is ItemVm).All(b => b.Opacity == 1), "cached folder and tiles never restart from transparent");
+        check(area.Opacity == 1 && Descendants(folderHost).OfType<Border>().Where(b => b.Tag is ItemVm).All(b => b.Opacity == 1), "cached folder and tiles never restart from transparent");
         main.Navigate(null); await Task.Delay(400);
         var tile = Descendants(host).OfType<Border>().First(b => b.Tag is ItemVm vm && vm.Model.Id == folder.Id);
         var artwork = Descendants(tile).OfType<Grid>().Single(g => g.Name == "Artwork");

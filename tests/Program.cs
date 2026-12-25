@@ -59,13 +59,43 @@ internal static class Program
         {
             try
             {
-                await Run(output);
+                if (args.Contains("--benchmark-navigation")) await BenchmarkNavigation();
+                else await Run(output);
                 Console.WriteLine($"RESULT {_passed} passed, 0 failed");
                 app.Shutdown(0);
             }
             catch (Exception ex) { Console.WriteLine("FAIL " + ex); app.Shutdown(1); }
         };
         return app.Run();
+    }
+
+    private static async Task BenchmarkNavigation()
+    {
+        var folder = Item("Folder", true);
+        folder.Children.AddRange(Enumerable.Range(0, 20).Select(i => Item($"Child {i}")));
+        ConfigService.Current.Items = Enumerable.Range(0, 63).Select(i => Item($"App {i}")).Prepend(folder).ToList();
+        ConfigService.Current.SortMode = "Name";
+        ConfigService.Current.Backdrop = "Acrylic";
+        ThemeBrushes.Apply();
+        var main = new MainWindow { CaptureMode = true };
+        main.ShowPanel();
+        await main.WarmAllIconsAsync();
+        await Task.Delay(500);
+        foreach (var i in Enumerable.Range(0, 8))
+        {
+            foreach (string? target in new[] { folder.Id, (string?)null })
+            {
+                var timer = System.Diagnostics.Stopwatch.StartNew();
+                main.Navigate(target);
+                main.UpdateLayout();
+                var layout = timer.Elapsed.TotalMilliseconds;
+                await main.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+                Console.WriteLine($"NAV {(target == null ? "back" : "open")} {i} {layout:F2} {timer.Elapsed.TotalMilliseconds:F2}");
+                await Task.Delay(300);
+            }
+        }
+        await PanelResponsivenessChecks.Run(main, Check);
+        main.Close();
     }
 
     private static DeskItem Item(string name, bool group = false) => new()
@@ -148,10 +178,11 @@ internal static class Program
         Check(ConfigService.Current.Items.Count == 8 && ConfigService.Current.LastGroupId == null, "search does not persist a results list");
         search.Clear(); await Task.Delay(550);
         main.Navigate(root.Id); await Task.Delay(400);
-        Check(host.Items.Count == 1, "open original group");
+        var folderHost = (ItemsControl)main.FindName("FolderHost");
+        Check(folderHost.IsVisible && folderHost.Items.Count == 1, "open original group");
         search.Text = "weixin"; await Task.Delay(500);
         search.Clear(); await Task.Delay(500);
-        Check(host.Items.Count == 1 && ConfigService.Current.LastGroupId == root.Id, "clear search restores original group");
+        Check(folderHost.Items.Count == 1 && ConfigService.Current.LastGroupId == root.Id, "clear search restores original group");
         main.Navigate(null); await Task.Delay(400);
         // 玻璃使用系统“透明窗口”材质(DWMSBT_TRANSIENTWINDOW=3)，确保桌面能透过界面；切换后再切回必须仍生效。
         if (BackdropService.TransparencyEnabled)

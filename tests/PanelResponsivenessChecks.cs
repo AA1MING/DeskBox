@@ -50,6 +50,20 @@ internal static class PanelResponsivenessChecks
             check(main.IsVisible && border.Opacity > .99 && Math.Abs(scale.ScaleX - 1) < .001,
                 "repeated open requests keep the settled panel visible without restarting entry");
 
+            var group = ConfigService.Current.Items.First(item => item.IsGroup && item.Children.Count > 0);
+            var home = (ItemsControl)main.FindName("ItemsHost");
+            var children = (ItemsControl)main.FindName("FolderHost");
+            main.Navigate(group.Id);
+            check(children.Visibility == Visibility.Visible && children.Items.Count == group.Children.Count && !delayedIcon.Task.IsCompleted,
+                "navigation never waits for stalled shell requests");
+            main.Navigate(null);
+            check(home.Visibility == Visibility.Visible && children.Visibility == Visibility.Collapsed && !delayedIcon.Task.IsCompleted,
+                "back works immediately even when icon extraction has stalled");
+            await Task.Delay(300);
+            var slide = (TranslateTransform)main.FindName("AreaSlide");
+            var scroll = (ScrollViewer)main.FindName("Scroll");
+            check(Math.Abs(slide.X) < .001 && scroll.Opacity == 1, "rapid folder reversal settles at full opacity without translation");
+
             main.HidePanel();
             for (int i = 0; i < 10; i++) { await Task.Delay(30); main.HidePanel(); }
             check(!main.IsVisible, "repeated close requests do not postpone the hide animation");

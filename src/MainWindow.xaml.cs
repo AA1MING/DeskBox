@@ -29,7 +29,12 @@ namespace DeskBox;
 
 public partial class MainWindow : Window, IComponentConnector, IStyleConnector
 {
-	private readonly ObservableCollection<ItemVm> _items = new ObservableCollection<ItemVm>();
+	private readonly ObservableCollection<ItemVm> _rootItems = new();
+    private readonly ObservableCollection<ItemVm> _folderItems = new();
+    private ObservableCollection<ItemVm> _items => _currentGroupId == null ? _rootItems : _folderItems;
+    private ItemsControl ActiveHost => _currentGroupId == null ? ItemsHost : FolderHost;
+    private readonly DispatcherTimer _navigationSave = new(DispatcherPriority.Background)
+        { Interval = TimeSpan.FromMilliseconds(450) };
 
 	private string? _currentGroupId;
 
@@ -66,7 +71,6 @@ public partial class MainWindow : Window, IComponentConnector, IStyleConnector
     private bool _internalDropCompleted;
     private bool _acceptingImports = true;
     private int _pendingImports;
-    private int _navigationToken;
     private TaskCompletionSource? _importsFinished;
 
 	private Native.LowLevelMouseProc? _mouseHookProc;
@@ -78,13 +82,15 @@ public partial class MainWindow : Window, IComponentConnector, IStyleConnector
 	public MainWindow()
 	{
 		InitializeComponent();
-		ItemsHost.ItemsSource = _items;
+		ItemsHost.ItemsSource = _rootItems;
+        FolderHost.ItemsSource = _folderItems;
+        _navigationSave.Tick += (_, _) => { _navigationSave.Stop(); ConfigService.Save(); };
 		_currentGroupId = ConfigService.Current.LastGroupId;
 		_pinned = ConfigService.Current.PinnedOpen;
 		SourceInitialized += OnSourceInitialized;
         Loaded += (_, _) => { if (_panelOpen) BackdropService.Cloak(this, true); };
 		Deactivated += OnDeactivated;
-		Closed += (_, _) => UninstallMouseHook();
+		Closed += (_, _) => { _navigationSave.Stop(); UninstallMouseHook(); };
         _searchTimer.Tick += (_, _) => { _searchTimer.Stop(); ApplySearch(); };
         TextCompositionManager.AddPreviewTextInputStartHandler(SearchBox, (_, _) => { _searchComposing = true; _searchTimer.Stop(); });
         TextCompositionManager.AddPreviewTextInputHandler(SearchBox, (_, _) => { _searchComposing = false; _searchTimer.Start(); });
@@ -344,7 +350,6 @@ public partial class MainWindow : Window, IComponentConnector, IStyleConnector
 
     public void HidePanel()
     {
-        ++_navigationToken;
         ++_visibilityToken;
         _panelOpen = false;
         _dragActive = false;
@@ -352,6 +357,8 @@ public partial class MainWindow : Window, IComponentConnector, IStyleConnector
         // Hide the HWND first, then discard entry clocks. No fade, timer or
         // pending animation completion may keep the panel on screen.
         if (IsVisible) Hide();
+        AreaSlide.BeginAnimation(TranslateTransform.XProperty, null);
+        Scroll.BeginAnimation(UIElement.OpacityProperty, null);
         RootBorder.BeginAnimation(UIElement.OpacityProperty, null);
         RootScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
         RootScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
@@ -407,35 +414,42 @@ public partial class MainWindow : Window, IComponentConnector, IStyleConnector
 		return CurrentGroup()?.Children ?? ConfigService.Current.Items;
 	}
 
-    public async void Navigate(string? groupId)
+    public void Navigate(string? groupId)
     {
-        int token = ++_navigationToken;
-        _searchTimer.Stop();
-        bool forward = groupId != null && groupId != _currentGroupId;
-        var destination = groupId == null ? ConfigService.Current.Items : FindItem(ConfigService.Current.Items, groupId)?.Children;
-        if (destination == null) return;
-        // 图标在应用启动时会在后台全部预热；进入分组时再等待一次，确保第一帧就是真实图标。
-        await PrepareIconsAsync(destination);
+        if (Dispatcher.HasShutdownStarted || (groupId != null && FindItem(ConfigService.Current.Items, groupId) == null)) return;
+        if (groupId == _currentGroupId && SearchBox.Text.Length == 0 && _searchQuery.Length == 0)
+        {
+            Refresh(animateMoves: false);
+            return;
+        }
 
-        if (token != _navigationToken || Dispatcher.HasShutdownStarted) return;
-        if (groupId != null && FindItem(ConfigService.Current.Items, groupId) == null) return;
-        _searchTimer.Stop();
         _searchQuery = "";
         SearchBox.Clear();
+        _searchTimer.Stop();
         _currentGroupId = groupId;
         ConfigService.Current.LastGroupId = groupId;
-        ConfigService.Save();
+        // Save the last destination once after a burst. App.OnExit also persists it.
+        _navigationSave.Stop();
+        _navigationSave.Start();
         Motion.ScrollToTop(Scroll);
-        Refresh();
-        AnimateContentIn(forward);
+        // Refresh attaches asynchronous icon requests; never wait for a slow Shell item.
+        Refresh(animateMoves: false);
+        AnimateContentIn(groupId != null);
     }
 
     private void AnimateContentIn(bool forward)
     {
-        ItemsArea.BeginAnimation(UIElement.OpacityProperty, null);
-        ItemsArea.Opacity = 1;
-        double from = AreaSlide.HasAnimatedProperties && Math.Abs(AreaSlide.X) > .01 ? AreaSlide.X : forward ? 4 : -4;
-        AreaSlide.BeginAnimation(TranslateTransform.XProperty, Motion.Tween(from, 0, milliseconds: 180));
+        // Move one surface, not each icon. Avoid scaling text or starting with a blank frame.
+        AreaSlide.BeginAnimation(TranslateTransform.XProperty, null);
+        Scroll.BeginAnimation(UIElement.OpacityProperty, null);
+        if (!SystemParameters.ClientAreaAnimation || !IsVisible) return;
+        var slide = Motion.Tween(forward ? 18 : -18, 0, milliseconds: 200);
+        slide.EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut };
+        slide.FillBehavior = FillBehavior.Stop;
+        AreaSlide.BeginAnimation(TranslateTransform.XProperty, slide);
+        var fade = Motion.Tween(.86, 1, milliseconds: 155);
+        fade.FillBehavior = FillBehavior.Stop;
+        Scroll.BeginAnimation(UIElement.OpacityProperty, fade);
     }
 
     private void Header_SizeChanged(object sender, SizeChangedEventArgs e)
@@ -453,7 +467,6 @@ public partial class MainWindow : Window, IComponentConnector, IStyleConnector
     private void Search_TextChanged(object sender, TextChangedEventArgs e)
     {
         if (SearchHint == null) return;
-        ++_navigationToken;
         ClearSearchButton.Visibility = SearchBox.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         _searchTimer.Stop();
         if (!_searchComposing) _searchTimer.Start();
@@ -473,7 +486,7 @@ public partial class MainWindow : Window, IComponentConnector, IStyleConnector
         if (query == _searchQuery) return;
         _searchQuery = query;
         Motion.ScrollToTop(Scroll);
-        Refresh();
+        Refresh(animateMoves: false);
         AnimateContentIn(true);
     }
 
@@ -487,9 +500,6 @@ public partial class MainWindow : Window, IComponentConnector, IStyleConnector
             await PrepareItem(child).Ready;
         }
     }
-
-    private Task PrepareIconsAsync(IEnumerable<DeskItem> items) =>
-        Task.WhenAll(items.Select(model => PrepareItem(model).Ready));
 
     private (ItemVm Vm, Task Ready) PrepareItem(DeskItem model)
     {
@@ -552,15 +562,19 @@ public partial class MainWindow : Window, IComponentConnector, IStyleConnector
 
     public void Refresh(bool animateMoves = true)
     {
-        if (ItemsHost == null) return;
+        if (ItemsHost == null || FolderHost == null) return;
+        // Keep only two visual trees: home and the most recent folder.
+        ItemsHost.Visibility = _currentGroupId == null ? Visibility.Visible : Visibility.Collapsed;
+        FolderHost.Visibility = _currentGroupId == null ? Visibility.Collapsed : Visibility.Visible;
+        var host = ActiveHost;
         AppConfig config = ConfigService.Current;
         bool searching = _searchQuery.Length > 0;
         var desired = searching ? NameService.Sort(NameService.Search(config.Items, _searchQuery), "Name") : NameService.Sort(CurrentList(), config.SortMode);
         var positions = new Dictionary<string, Point>();
         if (animateMoves && IsVisible)
             for (int i = 0; i < _items.Count; i++)
-                if (ItemsHost.ItemContainerGenerator.ContainerFromIndex(i) is FrameworkElement visual)
-                    positions[_items[i].Model.Id] = visual.TranslatePoint(new Point(), ItemsHost);
+                if (host.ItemContainerGenerator.ContainerFromIndex(i) is FrameworkElement visual)
+                    positions[_items[i].Model.Id] = visual.TranslatePoint(new Point(), host);
         var ids = desired.Select(i => i.Id).ToHashSet();
         for (int i = _items.Count - 1; i >= 0; i--) if (!ids.Contains(_items[i].Model.Id)) _items.RemoveAt(i);
         for (int index = 0; index < desired.Count; index++)
@@ -573,7 +587,8 @@ public partial class MainWindow : Window, IComponentConnector, IStyleConnector
                 var ordered = config.SortMode == "Manual" ? children : NameService.Sort(children, config.SortMode);
                 vm.SetPreview(ordered.Take(4).Select(child => PrepareItem(child).Vm).ToArray());
             }
-            int previous = _items.IndexOf(vm);
+            if (index < _items.Count && ReferenceEquals(_items[index], vm)) continue;
+            int previous = index == _items.Count ? -1 : _items.IndexOf(vm);
             if (previous < 0) _items.Insert(index, vm); else if (previous != index) _items.Move(previous, index);
         }
         BackButton.Visibility = !searching && _currentGroupId != null ? Visibility.Visible : Visibility.Collapsed;
@@ -585,12 +600,12 @@ public partial class MainWindow : Window, IComponentConnector, IStyleConnector
         SetStatus(!AppPaths.DataDirUsable ? "数据目录不可写，请重新启动。" : AppPaths.Degraded ? "当前使用临时数据目录。" : "");
         if (positions.Count > 0)
         {
-            ItemsHost.UpdateLayout();
+            host.UpdateLayout();
             for (int i = 0; i < _items.Count; i++)
-                if (positions.TryGetValue(_items[i].Model.Id, out var old) && ItemsHost.ItemContainerGenerator.ContainerFromIndex(i) is FrameworkElement visual)
+                if (positions.TryGetValue(_items[i].Model.Id, out var old) && host.ItemContainerGenerator.ContainerFromIndex(i) is FrameworkElement visual)
                 {
                     visual.RenderTransform = Transform.Identity;
-                    var current = visual.TranslatePoint(new Point(), ItemsHost);
+                    var current = visual.TranslatePoint(new Point(), host);
                     var move = new TranslateTransform(old.X - current.X, old.Y - current.Y);
                     visual.RenderTransform = move;
                     move.BeginAnimation(TranslateTransform.XProperty, Motion.Tween(move.X, 0));
@@ -1090,7 +1105,7 @@ public partial class MainWindow : Window, IComponentConnector, IStyleConnector
                 RemoveFromTree(vm.Model);
                 Persist();
             }
-            var container = ItemsHost.ItemContainerGenerator.ContainerFromItem(vm) as UIElement;
+            var container = ActiveHost.ItemContainerGenerator.ContainerFromItem(vm) as UIElement;
             if (container != null) Motion.Fade(container, 0, Remove); else Remove();
 		}
 	}
